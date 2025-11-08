@@ -1,0 +1,159 @@
+---
+description: Rules for how AI coding agents (Cursor, GPT, Claude, etc.) should interact with this repo.
+globs:
+  - "**/*"
+alwaysApply: false
+---
+
+# Agents Integration Rules
+
+These rules are specifically for AI coding agents working inside this repository.
+
+## 1. Read these files first
+
+Before making non-trivial changes, agents should read:
+
+- `README.md` – overview, setup, how to run API and tests.
+- `SPEC.md` – authoritative spec for behavior, APIs, data models, and flows.
+- `AGENTS.md` – roles, setup commands, coding conventions, important invariants.
+- `.cursor/rules/*.mdc` – these rule files, to understand per-area constraints.
+
+If there is any conflict:
+
+- Treat `SPEC.md` as the behavioral source of truth.
+- Bring implementation and tests into alignment with `SPEC.md`.
+
+---
+
+## 2. Respect layering and module boundaries
+
+Agents must respect the layering enforced by other rule files:
+
+- `app/api/`:
+  - Only HTTP I/O, validation, and mapping to services.
+- `app/services/`:
+  - Business logic and orchestration.
+- `app/clients/`:
+  - External integrations (Qdrant, Sentinel Hub, storage, geocoding).
+- `app/models/`, `app/db/`:
+  - Persistence only.
+- `app/utils/`:
+  - Small, generic helpers with minimal dependencies.
+
+Do not introduce cross-layer dependencies that break this separation (e.g. services importing routers, clients importing API modules, etc.).
+
+---
+
+## 3. Change process for agents
+
+When you (agent) need to make a change:
+
+1. **Check the spec and rules:**
+   - Confirm the desired change is consistent with `SPEC.md`.
+   - If it is not, update `SPEC.md` (and relevant docs) as part of the change.
+
+2. **Make the smallest reasonable change:**
+   - Prefer targeted edits over large rewrites.
+   - Use the existing structure and patterns.
+
+3. **Keep docs and tests in sync:**
+   - If public behavior changes, update:
+     - Relevant tests in `tests/`.
+     - `SPEC.md` and, if needed, `README.md` / `AGENTS.md`.
+
+4. **Do not silently relax invariants**:
+   - For example, API contracts, embedding vector dimensions, Qdrant payload keys, etc.
+
+---
+
+## 4. Coding style for agents
+
+- Use Python 3.11+ features.
+- Apply type hints consistently.
+- Follow PEP 8 and keep functions short and focused.
+- Prefer composition:
+  - Add small helpers in `services/` or `utils/` over building giant functions.
+- Avoid introducing new dependencies unless necessary; if you do:
+  - Update `requirements.txt` or `pyproject.toml`.
+  - Mention them in `README.md`.
+
+---
+
+## 5. Agent roles (high level)
+
+Agents should roughly follow these roles:
+
+- **Backend/API agent:**
+  - Focus on `app/api/`, `app/schemas/`, and the wiring in `app/main.py`.
+  - Keep endpoints thin; call services for real logic.
+
+- **Geoloc/ML agent:**
+  - Focus on:
+    - `app/services/embedding_service.py`
+    - `app/services/geolocate_service.py`
+    - `app/services/satellite_indexer_service.py`
+    - `app/clients/qdrant_client.py`
+    - `app/clients/sentinelhub_client.py`
+  - Implement and refine embedding backends and geolocalization flow.
+
+- **DB/data agent:**
+  - Focus on `app/models/` and `app/db/`.
+  - Keep schema aligned with `SPEC.md`.
+
+- **Infra/scripts agent:**
+  - Focus on `scripts/`, Docker/infra, CI configs.
+  - Improve DX and automation.
+
+Roles can be combined, but each change should respect the boundaries of the area being edited.
+
+---
+
+## 6. Safety and correctness priorities
+
+Agents should prioritize:
+
+1. **Correctness** over cleverness.
+2. **Maintaining invariants**:
+   - Embedding vector dimension alignment between:
+     - `EmbeddingBackend.vector_dim`
+     - `Settings.embedding_vector_dim`
+     - Qdrant collection configuration.
+   - API request/response schemas matching `SPEC.md`.
+   - DB models matching `SPEC.md`.
+
+3. **Explicit error handling**:
+   - No swallowing exceptions silently.
+   - Clear error messages for internal/logging context (without leaking secrets).
+
+---
+
+## 7. Testing expectations for agent changes
+
+For any non-trivial change, agents should:
+
+- Add or update tests in `tests/`:
+  - API tests when endpoints are touched.
+  - Service tests when core logic is changed.
+  - DB tests when models are changed.
+
+- Ensure `pytest` passes locally.
+
+If a change is difficult to test immediately (e.g., complex external integration), add:
+
+- Clear TODO comments describing what should be tested later.
+- Prefer to also provide minimal test stubs for future work.
+
+---
+
+## 8. What agents must avoid
+
+Agents must not:
+
+- Hardcode secrets or credentials anywhere.
+- Add heavy logic directly to route handlers, models, or client wrappers that doesn’t belong there.
+- Remove or ignore existing rules in `.cursor/rules/*.mdc` without very good reason.
+- Introduce circular imports between layers.
+
+If a refactor demands relaxing or changing a rule, adjust the relevant `.mdc` file and explain the rationale in comments/commit messages.
+
+---

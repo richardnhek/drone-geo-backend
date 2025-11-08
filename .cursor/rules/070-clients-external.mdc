@@ -1,0 +1,167 @@
+---
+description: Rules for external service client modules (Qdrant, Sentinel Hub, storage, geocoding, HTTP).
+globs:
+  - "app/clients/**/*"
+alwaysApply: false
+---
+
+# External Clients Rules
+
+These rules apply to all modules under `app/clients/` (Qdrant, Sentinel Hub, storage, geocoding, and any future external integrations).
+
+## 1. Responsibility of the clients layer
+
+Client modules are **adapters** around external systems:
+
+- Vector DBs (e.g. Qdrant)
+- Satellite imagery APIs (e.g. Sentinel Hub)
+- Object storage (S3/GCS/etc.)
+- Geocoding APIs
+- Any other HTTP or SDK-based external service
+
+Clients must:
+
+- Encapsulate all low-level protocol / SDK details.
+- Expose a small, clean Python interface for services to call.
+- Contain **no business logic**; just communication and marshaling.
+
+---
+
+## 2. Design principles
+
+For each external system:
+
+- Create a dedicated client module:
+  - `qdrant_client.py`
+  - `sentinelhub_client.py`
+  - `storage_client.py`
+  - `geocoding_client.py`
+- Expose:
+  - A clear, typed interface (classes or functions).
+  - Helper factories, e.g. `get_qdrant_client()`, `get_storage_client()`.
+- Hide:
+  - SDK-specific complexities.
+  - Authentication plumbing.
+  - Pagination details (as much as reasonable).
+
+Service-layer code should work against these clean interfaces, not directly against SDKs.
+
+---
+
+## 3. Configuration and credentials
+
+Clients must:
+
+- Pull configuration (host, port, keys, timeouts, etc.) from `Settings` in `app/core/config.py`.
+- Never read environment variables directly inside client methods.
+- Never hardcode API keys, secrets, or auth tokens.
+
+If a client needs new config values:
+
+1. Add them to `Settings`.
+2. Update `.env.example`.
+3. Ensure `README.md` mentions them if they are required for setup.
+
+---
+
+## 4. Error handling and retries
+
+- Translate low-level SDK or HTTP errors into:
+  - Clear Python exceptions with descriptive messages.
+- Do not swallow exceptions silently.
+- Leave retry/backoff policy explicit:
+  - If retries are implemented, keep them:
+    - Bounded (no infinite loops).
+    - Reasonable in count and delay.
+- Do not implement complex resilience logic in clients; keep it simple and predictable.
+
+Services using clients decide how to react to failures (e.g. propagate as HTTP 500 from API).
+
+---
+
+## 5. Qdrant client specifics
+
+In `qdrant_client.py`:
+
+- Provide:
+  - A singleton / factory function for `AsyncQdrantClient`.
+  - Helper functions like:
+    - `ensure_sat_tiles_collection(...)`
+    - `search_sat_tiles(...)`
+    - `upsert_sat_tiles(...)`
+- Respect:
+  - `Settings.embedding_vector_dim` for vector size.
+  - Payload schema (`tile_id`, `lat_center`, `lng_center`, `bbox`, `captured_at`, `provider`, `region`, `cloud_coverage`, `resolution_m`).
+
+Do not duplicate Qdrant query logic in multiple places; extend helpers here instead.
+
+---
+
+## 6. Sentinel Hub client specifics
+
+In `sentinelhub_client.py`:
+
+- Provide:
+  - A function to build the `SHConfig` using `Settings`.
+  - Functions like `request_truecolor_tile(...)` to fetch imagery.
+- Encapsulate:
+  - Evalscript definitions.
+  - Time-interval formatting.
+  - BBox & CRS handling.
+
+Service code should not directly use sentinelhub SDK objects; it should call these higher-level helpers.
+
+---
+
+## 7. Storage and geocoding clients
+
+For `storage_client.py` and `geocoding_client.py`:
+
+- Define small protocols/interfaces (e.g. `StorageClient`, `GeocodingClient`).
+- Provide a default implementation (dummy or real).
+- Use factories like `get_storage_client()` and `get_geocoding_client()`.
+
+This allows:
+
+- Easy swapping (dummy vs. real).
+- Easier unit testing via mocks.
+
+---
+
+## 8. Async vs sync
+
+- Prefer async clients when possible (especially for network I/O).
+- Match the rest of the stack:
+  - If the service layer is async (FastAPI, async DB, async Qdrant), async HTTP clients are preferred.
+- For sync-only SDKs (e.g. some parts of sentinelhub):
+  - Keep sync calls encapsulated inside the client.
+  - If they are performance-critical and blocking, consider running them in a thread pool in the service, but keep the raw SDK usage here.
+
+---
+
+## 9. Testability
+
+Client modules should be easy to mock:
+
+- Use clear function/class boundaries.
+- Avoid global singletons that cannot be swapped.
+- Allow unit tests to monkeypatch:
+  - Factory functions (`get_*_client()`).
+  - Core client methods that hit the network.
+
+Do not mix business logic into clients; that makes them harder to mock and test.
+
+---
+
+## 10. Logging
+
+- Log only what is necessary for debugging:
+  - Target URL/endpoint (without secrets).
+  - High-level action (e.g. "querying Qdrant for N candidates").
+- Do not log:
+  - Secret keys.
+  - Full raw responses when they may contain sensitive data (unless redacted).
+
+Logging should help trace failures while keeping security in mind.
+
+---

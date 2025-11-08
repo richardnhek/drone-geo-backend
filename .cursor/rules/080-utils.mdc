@@ -1,0 +1,115 @@
+---
+description: Rules for utility modules (IDs, time, geo helpers, image helpers) to keep them small, pure, and reusable.
+globs:
+  - "app/utils/**/*"
+alwaysApply: false
+---
+
+# Utils Rules
+
+These rules apply to all modules under `app/utils/`.
+
+## 1. Responsibility of utils
+
+Utility modules are for **small, reusable, side-effect-light helpers**, such as:
+
+- ID generation (`ids.py`)
+- Time/date helpers (`time.py`)
+- Geographic helpers (`geo.py`)
+- Image manipulation helpers (`images.py`, if present)
+- Other generic helpers that don’t belong to a specific service or client
+
+They should not contain:
+
+- Business logic (geolocalization, ingestion flows, ranking).
+- Direct calls to external services (Qdrant, Sentinel Hub, HTTP APIs).
+- FastAPI or HTTP-specific behavior.
+
+---
+
+## 2. Purity and side effects
+
+Where possible, utility functions should be:
+
+- Pure (output determined only by input).
+- Free of global state.
+- Free of network or DB access.
+
+Allowed side effects:
+
+- Reading the current time (in `time.py`).
+- Generating random UUIDs (in `ids.py`).
+
+Anything more complex belongs in services or clients.
+
+---
+
+## 3. Module boundaries
+
+Examples:
+
+- `ids.py`
+  - Helpers for generating request IDs, UUIDs, etc.
+  - Must not depend on FastAPI, DB, or external systems.
+
+- `time.py`
+  - Helpers like `utc_now()`.
+  - Must not embed business logic around time windows for ingestion; those belong in services.
+
+- `geo.py`
+  - Helpers for bounding boxes, AOI grids, coordinate conversions.
+  - Must not call external APIs.
+  - Must not know about Qdrant or Sentinel Hub specifics (beyond basic coordinate handling).
+
+- `images.py` (if present)
+  - Small, generic image utilities (resize, normalize, etc.).
+  - Must not load or run ML models directly.
+
+If a helper starts to become domain-specific or calls external systems, move it into the appropriate service/client.
+
+---
+
+## 4. Dependencies
+
+Utility modules should:
+
+- Depend only on the standard library and light third-party libraries (e.g. `datetime`, `uuid`, `numpy`, `Pillow` if needed).
+- Avoid importing:
+  - FastAPI modules.
+  - SQLAlchemy models.
+  - Service or client modules.
+
+No circular dependencies; utils should be at the **bottom** of the dependency graph.
+
+---
+
+## 5. Reuse and duplication
+
+When you find small pieces of logic duplicated across services/clients:
+
+- Consider moving them into a utility module **only if**:
+  - They are truly generic (e.g. bbox construction, date ranges).
+  - They don’t require external state or context.
+
+Do not create giant “kitchen sink” utils modules. Keep each file focused:
+
+- `geo.py` for geo.
+- `time.py` for time.
+- `ids.py` for IDs.
+- Additional files as needed, but with clear purpose.
+
+---
+
+## 6. Testing utils
+
+- Utilities should be easy to test:
+  - Pure functions: simple input/output tests.
+  - Time/ID helpers: test basic behavior (e.g. type, timezone).
+- Tests for utils should not require:
+  - Network access.
+  - Real DB connections.
+  - External services.
+
+Keep util tests fast and deterministic.
+
+---

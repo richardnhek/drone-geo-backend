@@ -1,0 +1,129 @@
+---
+description: Rules for documentation files (README, SPEC, AGENTS) to keep them aligned with the implementation.
+globs:
+  - "README.md"
+  - "SPEC.md"
+  - "AGENTS.md"
+alwaysApply: false
+---
+
+# Documentation Rules
+
+These rules apply to the main documentation files in the repo:
+- `README.md`
+- `SPEC.md`
+- `AGENTS.md`
+
+## 1. Roles of each doc
+
+- `README.md`
+  - High-level description of the project (what it does, tech stack).
+  - Setup instructions: dependencies, environment variables, how to run the API, how to run tests.
+  - Short explanation of key flows (locate, ingest).
+  - Aimed at **humans** who clone the repo.
+
+- `SPEC.md`
+  - **Authoritative spec** for:
+    - API endpoints and their request/response shapes.
+    - Core flows (geolocalization, satellite ingestion).
+    - Data models (DB tables, Qdrant payloads).
+    - Non-functional requirements and invariants.
+  - Aimed at both humans and AI agents as the main reference.
+
+- `AGENTS.md`
+  - Instructions specifically for AI coding agents.
+  - How to set up and run the project.
+  - Which modules implement what.
+  - Coding conventions, roles, and important invariants to respect.
+
+Do not duplicate the same detailed information in all three; instead, link concepts consistently.
+
+---
+
+## 2. When code changes, which docs to update
+
+Whenever you change:
+
+- API endpoints (paths, parameters, responses):
+  - Update `SPEC.md` (API Spec section).
+  - If relevant to user-facing behavior, also update `README.md`.
+
+- Core flows (geoloc logic, ingestion behavior, embedding backend behavior):
+  - Update corresponding sections in `SPEC.md`.
+
+- Project structure, setup commands, or environment variables:
+  - Update `README.md`.
+  - If it impacts how agents should work (e.g. new main modules, new scripts), also update `AGENTS.md`.
+
+- Agent roles or instructions:
+  - Update `AGENTS.md`.
+
+No significant behavioral change should be made without verifying all affected docs are still accurate.
+
+---
+
+## 3. Consistency rules
+
+- `README.md` must:
+  - Match the actual tech stack (FastAPI, PostgreSQL, Qdrant, Sentinel Hub, etc.).
+  - Describe any required environment variables that appear in `Settings` (`app/core/config.py`).
+  - Show correct example endpoints (`/v1/health`, `/v1/locate`, `/v1/admin/ingest`).
+
+- `SPEC.md` must:
+  - Accurately describe the current API contracts (including all required fields).
+  - Accurately describe DB models, their fields, and relationships.
+  - Accurately describe Qdrant collection schemas and payload keys.
+  - Reflect the actual high-level flows found in `app/services/`.
+
+- `AGENTS.md` must:
+  - Point to the correct module paths (e.g. `app/services/geolocate_service.py`).
+  - Describe the current recommended agent roles (API, ML, DB, infra, etc.).
+  - Describe the correct setup and test commands.
+
+If there is any conflict between docs and code, treat `SPEC.md` as the behavioral reference and bring implementation and tests back in sync with it.
+
+---
+
+## 4. Style and structure
+
+- Use Markdown headings consistently:
+  - `#` for document title.
+  - `##` for top-level sections.
+  - `###` for subsections.
+- Prefer short, direct paragraphs over long walls of text.
+- Use bullet lists for steps and responsibilities.
+- Keep examples concrete (e.g. include real endpoint paths and sample JSON).
+
+Documentation should be straightforward for:
+- A new senior engineer joining the project.
+- An AI agent working with the repo.
+
+---
+
+## 5. Examples of required updates
+
+Examples where docs must be updated:
+
+- You add a new endpoint: `GET /v1/predictions/{id}`:
+  - Add to `SPEC.md` (API Spec).
+  - Mention briefly in `README.md` if it is user-facing.
+  - If agents should implement or maintain it, mention in `AGENTS.md`.
+
+- You change the `LocatePredictionResponse` to include a new field (e.g. `scene_id`):
+  - Update the schema in `app/schemas/locate.py`.
+  - Update `SPEC.md` response example.
+  - Update any examples in `README.md`.
+
+- You add a new script under `scripts/` that developers/agents are expected to use:
+  - Mention it in `README.md` (how to run).
+  - Mention it in `AGENTS.md` if it should be part of their workflows.
+
+---
+
+## 6. Don’ts
+
+- Do not leave outdated endpoint paths or shapes in the docs.
+- Do not document features that don’t exist in the code.
+- Do not rely on tribal knowledge; if something is important for behavior, put it in `SPEC.md`.
+
+---

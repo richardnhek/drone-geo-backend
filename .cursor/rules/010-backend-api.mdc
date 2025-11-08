@@ -1,0 +1,161 @@
+---
+description: Rules for FastAPI endpoints and Pydantic schemas in the Drone → Satellite Geolocalizer backend.
+globs:
+  - "app/api/**/*"
+  - "app/schemas/**/*"
+alwaysApply: false
+---
+
+# Backend API & Schema Rules
+
+These rules apply to all code under `app/api/` and `app/schemas/`.
+
+## 1. Responsibilities of this layer
+
+- Route handlers in `app/api/`:
+  - Parse and validate HTTP input (files, query params, JSON bodies).
+  - Call the appropriate service methods in `app/services/`.
+  - Map service/domain errors to `HTTPException`.
+  - Return Pydantic response models.
+
+- Schemas in `app/schemas/`:
+  - Define the **public API contract** for requests and responses.
+  - Must stay in sync with the behavior defined in `SPEC.md`.
+
+Do **not** put heavy logic (ML, Qdrant, Sentinel Hub, DB queries) directly in this layer.
+
+---
+
+## 2. Endpoints that must exist
+
+The v1 API MUST expose at least:
+
+1. `GET /v1/health/`
+   - Returns a simple JSON health object.
+   - Response model: `HealthResponse` (`status: str`).
+
+2. `POST /v1/locate/`
+   - Accepts `multipart/form-data` with a single `file` field:
+     - Allowed MIME types: `image/jpeg`, `image/png`.
+   - Accepts query parameters matching `LocateQueryParams`:
+     - `region_hint: "KH" | "TH" | "AUTO"` (default `"AUTO"`)
+     - `max_candidates: int` (default `10`, 1–50)
+     - `max_capture_age_days: int` (default `30`)
+     - `min_capture_date: date | None`
+   - Returns `LocatePredictionResponse` as defined in `app/schemas/locate.py`.
+
+3. `POST /v1/admin/ingest/`
+   - Triggers satellite ingestion/indexing.
+   - Returns `SatelliteIndexStatsResponse`.
+
+If you change any of these contracts, you MUST also update:
+
+- `SPEC.md` (API Spec section),
+- The corresponding Pydantic schemas,
+- Related tests.
+
+---
+
+## 3. What is allowed in route handlers
+
+Allowed:
+
+- Basic validation of content type (e.g. reject non-image uploads).
+- Simple parameter sanity checks (e.g. range).
+- Constructing service instances (e.g. `GeolocateService`) with injected dependencies.
+- Converting known domain errors to `HTTPException` with appropriate status codes.
+- Logging basic request metadata (no secrets).
+
+Not allowed:
+
+- Direct calls to Qdrant or Sentinel Hub clients.
+- Loading or running ML models.
+- Direct SQL queries.
+- Complex business logic (ranking, geo math, etc.).
+
+All of that belongs in `app/services/` and `app/clients/`.
+
+---
+
+## 4. Dependency injection rules
+
+Use the common dependencies from `app/api/deps.py`:
+
+- `get_db()` → `AsyncSession`
+- `get_qdrant_dep()` → `AsyncQdrantClient`
+- `get_settings_dep()` → `Settings`
+
+Do **not**:
+
+- Create new engines/sessions manually in handlers.
+- Instantiate Qdrant clients directly in handlers.
+
+Always inject dependencies via `Depends(...)`.
+
+---
+
+## 5. Pydantic schema rules
+
+- All request/response models must live in `app/schemas/`, not inside route files.
+- Use clear, explicit field names that match the JSON API:
+  - e.g. `latitude`, `longitude`, `confidence`, `estimated_error_m`.
+- Use `Field(...)` to document and constrain values where appropriate.
+
+When adding or modifying schemas:
+
+- Keep them consistent with `SPEC.md`.
+- Ensure they are used as `response_model` in the route decorators when applicable.
+
+---
+
+## 6. Error handling rules
+
+- Client-side errors (invalid input, unsupported file type):
+  - Use `HTTPException(status_code=400, detail="...")` or allow FastAPI validation to return 422.
+- Server/internal errors (e.g., unexpected exceptions from services):
+  - Catch and rethrow as `HTTPException(status_code=500, detail="Failed to locate image")` or similar generic message.
+  - Do not leak stack traces or secrets in `detail`.
+
+`/v1/health/` should **not** fail due to external services (DB/Qdrant) unless explicitly designed that way in the future.
+
+---
+
+## 7. Consistency & naming
+
+- Each endpoint module should define:
+
+  ```python
+  router = APIRouter()
+````
+
+and then register routes on that router.
+
+* `app/api/v1/router.py` is the single place that includes:
+
+  * `health.router`
+  * `locate.router`
+  * `admin.router`
+
+* Group related routes under consistent tags:
+
+  * `tags=["health"]`, `["locate"]`, `["admin"]`, etc.
+
+---
+
+## 8. Relation to SPEC.md
+
+* `SPEC.md` defines:
+
+  * Which endpoints exist,
+  * What they accept,
+  * What they return.
+
+This file (`010-backend-api.mdc`) tells **how** the API layer should be structured and what it must *not* do.
+
+If you introduce new endpoints or change existing ones:
+
+1. Update `SPEC.md` to describe the new/changed behavior.
+2. Update or add Pydantic schemas.
+3. Add or update tests under `tests/`.
+
+Do not silently change API behavior without updating documentation and tests.

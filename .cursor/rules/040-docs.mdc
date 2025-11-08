@@ -1,0 +1,184 @@
+---
+description: Core project rules for the Drone → Satellite Geolocalizer backend. Architecture, layering, and documentation contracts.
+globs:
+  - "**/*"
+alwaysApply: true
+---
+
+# Core Project Rules – Drone → Satellite Geolocalizer
+
+## 1. Project purpose
+
+This repository implements a backend service that:
+
+- Accepts a **drone / airborne RGB image** as input.
+- Computes an embedding with a **cross-view (drone ↔ satellite) model**.
+- Searches a **Qdrant** vector database of satellite tiles (initially Sentinel-2) for Thailand and Cambodia.
+- Returns an estimated **latitude / longitude**, **confidence score**, **error radius** and **satellite metadata**.
+
+Any new code or changes must respect this core purpose.
+
+---
+
+## 2. Source of truth for behavior
+
+Before making non-trivial changes, always check:
+
+- `README.md` – high-level overview and setup.
+- `SPEC.md` – detailed architecture, flows, and API contracts.
+- `AGENTS.md` – instructions and role guidance for AI agents.
+
+If behavior changes, update:
+
+1. `SPEC.md` (and `README.md` if needed),
+2. The relevant code,
+3. The relevant tests.
+
+Do **not** silently change public API behavior or data models without updating docs and tests.
+
+---
+
+## 3. Architecture and layering
+
+Respect this layering:
+
+1. **API layer – `app/api/`**
+   - FastAPI routes and dependencies.
+   - Only handles HTTP I/O, validation, and mapping to services.
+   - No heavy business logic, no direct external API calls.
+
+2. **Service layer – `app/services/`**
+   - Business logic and orchestration:
+     - Geolocalization flow (image → embedding → Qdrant → result).
+     - Satellite ingestion/indexing.
+     - Reverse geocoding orchestration.
+   - May depend on DB sessions, clients, and embedding backends.
+
+3. **Client layer – `app/clients/`**
+   - Adapters for external systems:
+     - Qdrant
+     - Sentinel Hub
+     - Storage (S3/GCS/etc.)
+     - Geocoding provider(s)
+   - Encapsulate SDK usage and HTTP calls here.
+
+4. **Data / DB layer – `app/models/`, `app/db/`**
+   - SQLAlchemy models and DB session utilities.
+   - No business logic beyond persistence concerns.
+
+5. **Core / Utilities – `app/core/`, `app/utils/`**
+   - Settings, logging, basic helpers (IDs, time, geo utilities).
+   - Must not depend on API or services.
+
+When adding new functionality, follow this pattern:
+
+- New HTTP feature → new endpoint in `app/api/...` → new service in `app/services/...` → optional new client in `app/clients/...` → update schemas and models as needed.
+
+---
+
+## 4. Configuration and secrets
+
+- All configuration comes from `app/core/config.py` via the `Settings` class.
+- Never hardcode secrets (API keys, passwords, tokens) in code.
+- New configuration values must be:
+  - Added to `Settings`,
+  - Documented in `.env.example`,
+  - Mentioned in `README.md` (setup / environment section).
+
+Use environment variables to control behavior, not magic constants scattered through the code.
+
+---
+
+## 5. Embedding backend and vector DB
+
+- The cross-view model must be accessed via the `EmbeddingBackend` abstraction in `app/services/embedding_service.py`.
+- Any concrete backend (dummy, TransGeo, LPN, UAV, etc.) must implement:
+  - `name: str`
+  - `vector_dim: int`
+  - `embed_drone_image(image: PIL.Image) -> np.ndarray`
+  - `embed_sat_tile(image: PIL.Image) -> np.ndarray`
+
+Rules:
+
+- `vector_dim` must match:
+  - `Settings.embedding_vector_dim`
+  - The Qdrant `sat_tiles` collection vector size.
+- Qdrant `sat_tiles` collection payload must at least include:
+  - `tile_id`
+  - `lat_center`
+  - `lng_center`
+  - `bbox`
+  - `captured_at`
+  - `provider`
+  - `region`
+  - `cloud_coverage`
+  - `resolution_m`
+
+Do not bypass `EmbeddingBackend` or directly hardcode Qdrant queries in random modules; use the helpers in `app/clients/qdrant_client.py`.
+
+---
+
+## 6. API contracts
+
+Public API contracts are defined by:
+
+- Route handlers in `app/api/v1/endpoints/*.py`
+- Pydantic schemas in `app/schemas/`
+- Descriptions in `SPEC.md`
+
+When changing:
+
+- Endpoint paths,
+- Request parameters,
+- Response bodies,
+
+you must:
+
+1. Update the corresponding Pydantic models,
+2. Update `SPEC.md`,
+3. Update or add tests.
+
+Avoid breaking changes unless strictly necessary; if you must, clearly document them.
+
+---
+
+## 7. Error handling and logging
+
+- Services should raise clear domain errors for:
+  - No candidates found,
+  - External service failures (Qdrant, Sentinel Hub, storage, geocoding),
+  - Invalid state.
+- API layer should translate these into `HTTPException` with appropriate status codes.
+- Use structured logging (via `app/core/logging.py`):
+  - Log context like `request_id`, endpoint, and key parameters.
+  - Do not log raw secrets or sensitive tokens.
+
+Failures should be explicit and traceable, not silent.
+
+---
+
+## 8. Testing and quality
+
+- Tests live under `tests/`.
+- Focus on:
+  - API behavior (status codes, response shape),
+  - Service behavior with mocked dependencies,
+  - Ingestion and indexing logic (with mocked Qdrant/Sentinel).
+- Keep tests fast and deterministic:
+  - No real network calls in unit tests.
+  - Use small synthetic images and fixed vectors.
+
+Refactors must keep tests passing or include appropriate test updates.
+
+---
+
+## 9. Style and maintainability
+
+- Use Python 3.11+ features and type hints everywhere.
+- Follow PEP 8 and keep functions small, focused, and composable.
+- Prefer explicit, readable code over clever one-liners.
+- Avoid large God modules; if a file becomes too big or complex, split it logically.
+
+When in doubt, prioritize clarity and long-term maintainability over shortcuts.
+
+---

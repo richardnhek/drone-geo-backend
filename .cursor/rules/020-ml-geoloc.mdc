@@ -1,0 +1,213 @@
+---
+description: Rules for geolocalization, embedding models, Qdrant integration, and satellite ingestion logic.
+globs:
+  - "app/services/embedding_service.py"
+  - "app/services/geolocate_service.py"
+  - "app/services/satellite_indexer_service.py"
+  - "app/clients/qdrant_client.py"
+  - "app/clients/sentinelhub_client.py"
+  - "app/utils/geo.py"
+alwaysApply: false
+---
+
+# ML & Geolocalization Rules
+
+These rules apply to the core geolocalization / ML / indexing parts of the project.
+
+## 1. Embedding backend contract
+
+All model-related logic (loading checkpoints, device placement, preprocessing, postprocessing) must live behind the `EmbeddingBackend` interface in `app/services/embedding_service.py`.
+
+The interface is:
+
+```python
+class EmbeddingBackend(Protocol):
+    name: str
+    vector_dim: int
+
+    def embed_drone_image(self, image: Image.Image) -> np.ndarray: ...
+    def embed_sat_tile(self, image: Image.Image) -> np.ndarray: ...
+````
+
+Rules:
+
+* `vector_dim` **must** match:
+
+  * `Settings.embedding_vector_dim`
+  * The Qdrant collection vector size for `sat_tiles`.
+* Both `embed_*` methods must return 1D `float32` numpy arrays of length `vector_dim`.
+* Real models (TransGeo, LPN, UAV models, etc.) should be plugged in by:
+
+  * Implementing this interface.
+  * Wiring them in via `get_embedding_backend()` based on `Settings.embedding_model_name`.
+
+Do **not** bypass this abstraction by directly loading models inside route handlers or other services.
+
+---
+
+## 2. GeolocateService flow
+
+`GeolocateService` (in `app/services/geolocate_service.py`) is the main orchestrator for the `/v1/locate` endpoint.
+
+The flow must be:
+
+1. Decode the image bytes into a PIL RGB image.
+2. Embed the drone image via `EmbeddingBackend.embed_drone_image`.
+3. Build region/time filters based on:
+
+   * `LocateQueryParams.region_hint`
+   * `LocateQueryParams.max_capture_age_days` or `min_capture_date`
+   * `Settings.sat_region_codes`
+   * `Settings.sat_max_cloud_coverage`
+4. Call `search_sat_tiles()` from `app/clients/qdrant_client.py` with:
+
+   * The embedding vector
+   * `top_k = max_candidates`
+   * Region and time filters
+5. Convert Qdrant hits into a list of `CandidateTile` objects.
+6. Select the best candidate (MVP = top-1).
+7. Compute:
+
+   * `latitude` / `longitude` from the tile’s center.
+   * `confidence` from similarity score (e.g. top-1 `score`; can be improved later).
+   * `estimated_error_m` (MVP: constant, later calibrated).
+8. Optionally call reverse-geocoding via a geocoding client.
+9. Build and return `LocatePredictionResponse`.
+
+Forbidden in `GeolocateService`:
+
+* Direct Sentinel Hub calls (that belongs in ingestion).
+* Direct DB queries for satellite tiles (tiles live in Qdrant).
+* Model-loading code (belongs in the embedding backend).
+
+---
+
+## 3. Qdrant integration
+
+Qdrant interaction must be centralized in `app/clients/qdrant_client.py`.
+
+Use the helpers:
+
+* `ensure_sat_tiles_collection()`
+* `search_sat_tiles()`
+* `upsert_sat_tiles()`
+
+When modifying Qdrant behavior:
+
+* Keep the `sat_tiles` collection consistent:
+
+  * Vectors of length `Settings.embedding_vector_dim`
+  * Payload at least includes:
+
+    * `tile_id`
+    * `lat_center`
+    * `lng_center`
+    * `bbox`
+    * `captured_at`
+    * `provider`
+    * `region`
+    * `cloud_coverage`
+    * `resolution_m`
+* Do not duplicate Qdrant query logic in other modules. Extend helper functions instead.
+
+---
+
+## 4. Satellite ingestion rules
+
+Satellite ingestion logic lives in `app/services/satellite_indexer_service.py` (and is invoked by the admin endpoint or scripts).
+
+The ingestion flow must:
+
+1. Build an AOI grid via `build_aoi_grid()` from `app/utils/geo.py` using `Settings.sat_region_codes`.
+2. For each AOI cell:
+
+   * Use `app/clients/sentinelhub_client.py` to request a true-color tile for a time window:
+
+     * `[today - Settings.sat_max_capture_age_days, today]`.
+3. Convert each retrieved tile to a PIL image.
+4. Use `EmbeddingBackend.embed_sat_tile` to get an embedding vector.
+5. Create `PointStruct` objects for Qdrant with:
+
+   * `id = tile_id`
+   * `vector = embedding.tolist()`
+   * Payload as described above.
+6. Batch upsert via `upsert_sat_tiles()`.
+
+Guidelines:
+
+* Keep ingestion idempotent where possible (future: track scenes in `SatScene`).
+* Do not embed ingestion logic into route handlers.
+* Do not talk to Sentinel Hub directly from geoloc flows.
+
+---
+
+## 5. Geo utilities and AOI grid
+
+`app/utils/geo.py` is responsible for geographic helpers, including AOI grid creation.
+
+Rules:
+
+* `build_aoi_grid(region_codes)` should:
+
+  * Return a list of AOI cells with `bbox` and `region`.
+  * Use WGS84 (`CRS.WGS84`) for coordinates.
+* When expanding TH/KH coverage:
+
+  * Centralize boundaries here instead of scattering constants.
+
+Avoid duplicating coordinate math or ad hoc bbox logic in services; if something is reusable, put it in `geo.py`.
+
+---
+
+## 6. Performance and scalability
+
+When improving or extending ML/geoloc logic:
+
+* Keep per-request cost reasonable:
+
+  * Avoid extremely heavy operations in the hot path (e.g. huge brute-force loops, per-query model loading).
+  * Batch or cache when it makes sense.
+* Model loading:
+
+  * Load once (module-level or backend singleton), not per request.
+* If adding refinement steps (e.g. feature matching):
+
+  * Wrap them in small, focused functions.
+  * Make it easy to turn them on/off or adjust thresholds.
+
+---
+
+## 7. Safety and robustness
+
+Geolocalization predictions are approximate.
+
+Rules:
+
+* Always produce a `confidence` and `estimated_error_m`.
+* Never treat predictions as exact; do not claim sub-meter accuracy.
+* If Qdrant returns no candidates:
+
+  * Fail clearly (raise a domain error) and let the API layer map it to a 5xx or 4xx.
+* If external services fail (Qdrant, Sentinel Hub, geocoding):
+
+  * Log the failure.
+  * Raise a clear exception.
+  * Do not silently return bogus coordinates.
+
+---
+
+## 8. Testability
+
+Design the ML/geoloc code so it is easy to test:
+
+* Allow embedding backends to be swapped with test doubles:
+
+  * Deterministic outputs (fixed vectors).
+* Allow Qdrant calls to be mocked:
+
+  * `search_sat_tiles()` should be easy to monkeypatch in tests.
+* Allow Sentinel Hub calls to be mocked:
+
+  * `request_truecolor_tile()` should be replaceable by fixtures returning static tiles.
+
+Do not hardcode production endpoints or credentials anywhere in these modules.

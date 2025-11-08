@@ -1,0 +1,138 @@
+---
+description: Rules for tests, mocking, and verification of geolocalization and ingestion behavior.
+globs:
+  - "tests/**/*"
+alwaysApply: false
+---
+
+# Testing Rules
+
+These rules apply to everything under `tests/`.
+
+## 1. What to test
+
+Focus on **behavior and contracts**, not internal implementation details.
+
+You should have tests for at least:
+
+1. **Health endpoint**
+   - `GET /v1/health/` returns:
+     - HTTP 200
+     - JSON with `{"status": "ok"}` (or matching `HealthResponse`).
+
+2. **Locate endpoint (happy path)**
+   - `POST /v1/locate/` with:
+     - A small valid JPEG/PNG image.
+     - Valid query params.
+   - With mocked dependencies:
+     - Embedding backend returns a deterministic vector.
+     - Qdrant search returns deterministic hits.
+   - Assert:
+     - HTTP 200
+     - Response matches `LocatePredictionResponse` shape.
+     - Fields like `latitude`, `longitude`, `confidence`, `candidates` are set based on the mocked hits.
+
+3. **Locate endpoint (input errors)**
+   - Unsupported content type (e.g. `text/plain`) → 400.
+   - Missing `file` → 422 (FastAPI validation).
+
+4. **Ingestion service**
+   - With mocks for Sentinel Hub and Qdrant:
+     - Verify `SatelliteIndexerService.ingest_latest_tiles()`:
+       - Calls embedding backend for each tile.
+       - Produces the expected number of Qdrant `PointStruct` objects.
+       - Returns `SatelliteIndexStatsResponse` with correct counters.
+
+---
+
+## 2. Mocking strategy
+
+Unit tests MUST NOT hit real external services.
+
+Mock these:
+
+- **Embedding backend**
+  - Replace `get_embedding_backend()` with a fake backend that returns:
+    - Fixed vectors (e.g. `[0.1, 0.2, ...]`) for both `embed_drone_image` and `embed_sat_tile`.
+- **Qdrant**
+  - Monkeypatch `search_sat_tiles()` to return a fixed list of fake hits.
+  - Monkeypatch `upsert_sat_tiles()` to just record calls instead of sending to a real instance.
+- **Sentinel Hub**
+  - Monkeypatch `request_truecolor_tile()` to return a small synthetic tile:
+    - e.g. a 64×64 numpy array with dummy values.
+
+Goal: tests run fast and deterministically, with no network or external DB required.
+
+---
+
+## 3. Pytest conventions
+
+- Use **pytest**.
+- Name test files like:
+  - `test_health.py`
+  - `test_locate_endpoint.py`
+  - `test_satellite_indexer_service.py`
+- Use fixtures for shared setup:
+  - FastAPI test client.
+  - Mocked embedding backend.
+  - Mocked Qdrant responses.
+- Prefer **arrange–act–assert** style:
+  - Set up mocks & inputs.
+  - Call the endpoint or service.
+  - Assert on response / side effects.
+
+---
+
+## 4. Alignment with SPEC.md
+
+Tests must reflect the contracts defined in `SPEC.md`:
+
+- Response shapes for:
+  - `HealthResponse`
+  - `LocatePredictionResponse`
+  - `SatelliteIndexStatsResponse`
+- Behavior under error conditions.
+
+Whenever behavior or schema changes:
+
+1. Update `SPEC.md`.
+2. Update or add tests.
+3. Update implementation.
+
+Do NOT update implementation first and leave tests/spec behind.
+
+---
+
+## 5. Determinism & randomness
+
+- The dummy/random backend in production code may be seeded internally, but for tests:
+  - Use a **fixed output** embedding backend (not random).
+- Test images:
+  - Use small, synthetic images generated in-memory (e.g. solid color or simple patterns).
+  - Avoid large real photos that slow down tests.
+
+No test should rely on random values or timing-sensitive behavior.
+
+---
+
+## 6. Scope of tests vs. integration
+
+- **Unit tests**:
+  - Focus on individual services (`GeolocateService`, `SatelliteIndexerService`) with mocks.
+  - Focus on API endpoints using a FastAPI test client + mocked dependencies.
+
+- **Integration tests** (optional, separate):
+  - If you spin up local Postgres + Qdrant + Sentinel Hub mocks/containers, that’s outside this rules file.
+  - Keep them clearly separated (e.g. `tests/integration/`), and don’t require them for a quick unit test run.
+
+---
+
+## 7. Performance
+
+- Tests should be **fast**:
+  - Avoid heavy ML model loads.
+  - Avoid real network calls.
+  - Avoid large input data.
+- If a test becomes slow, consider:
+  - More mocking.
+  - Splitting a heavy integration scenario out of the default test suite.

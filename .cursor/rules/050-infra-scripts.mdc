@@ -1,0 +1,122 @@
+---
+description: Rules for scripts, infra, and operational tooling (e.g. ingestion scripts, startup helpers).
+globs:
+  - "scripts/**/*"
+  - "docker/**/*"
+  - "infra/**/*"
+  - ".github/workflows/**/*"
+alwaysApply: false
+---
+
+# Infra & Scripts Rules
+
+These rules apply to infrastructure-related files and scripts (ingestion, automation, CI).
+
+## 1. Purpose of scripts
+
+- Scripts under `scripts/` should:
+  - Wrap core services (e.g. satellite ingestion) in a CLI-friendly way.
+  - Be thin layers over `app/services/` and `app/clients/`.
+  - Not re-implement business logic that already exists in services.
+
+Examples:
+- `scripts/index_satellite_tiles.py`:
+  - Creates a DB session.
+  - Instantiates `SatelliteIndexerService`.
+  - Calls `ingest_latest_tiles()` and prints/logs stats.
+
+---
+
+## 2. No business logic in scripts
+
+- Scripts must **not** contain:
+  - Embedding logic.
+  - Qdrant query logic.
+  - Sentinel Hub request details.
+  - Complex data transformations.
+
+All of that belongs in:
+
+- `app/services/` (orchestration, business flow),
+- `app/clients/` (external APIs),
+- `app/utils/` (shared helpers).
+
+Scripts should only wire dependencies and call those components.
+
+---
+
+## 3. Environment and configuration
+
+- Scripts must use the same configuration mechanism as the app:
+  - Import `get_settings()` from `app/core/config.py`.
+  - Avoid reading environment variables manually unless strictly necessary.
+- If a script needs new configuration values:
+  - Add them to `Settings`.
+  - Update `.env.example`.
+  - Ensure `README.md` mentions them if they’re part of setup.
+
+Do not hardcode credentials, endpoints, or paths in scripts.
+
+---
+
+## 4. CI / workflows (if present)
+
+For any CI files under `.github/workflows/` or `infra/`:
+
+- Keep pipelines minimal and focused:
+  - Linting / formatting (if configured).
+  - Running tests (`pytest`).
+  - Optional type-checking.
+- Do not:
+  - Push secrets into workflow files.
+  - Depend on non-documented environment variables.
+
+If CI assumes certain commands:
+
+- They must match what’s documented in `README.md` (e.g. `pytest`, `uvicorn app.main:create_app --factory`).
+
+---
+
+## 5. Docker / compose (if present)
+
+For Docker- or compose-related files under `docker/` or `infra/`:
+
+- Containers should:
+  - Use the same entrypoints as documented in `README.md`.
+  - Expose the API on the standard port (default: 8000) unless well-documented.
+- If you define services for Postgres and Qdrant:
+  - Ensure their environment variables line up with the defaults in `.env.example` and `Settings`.
+
+Do not bake secrets or environment-specific URLs into Dockerfiles; rely on env vars.
+
+---
+
+## 6. Operational safety
+
+Scripts that modify data or re-index satellite tiles should:
+
+- Be idempotent where possible (e.g. safe to rerun).
+- Log key actions and summary stats:
+  - Number of tiles indexed.
+  - Regions and date ranges processed.
+- Fail loudly on critical errors:
+  - Non-zero exit code.
+  - Clear error message.
+
+Avoid destructive behavior (e.g. truncating DB tables, dropping entire Qdrant collections) unless:
+- Explicitly required,
+- Clearly named and documented (e.g. `reset_dev_data.py`).
+
+---
+
+## 7. Developer experience
+
+Infra and scripts should aim to make dev life easier:
+
+- Provide simple entrypoints for common tasks:
+  - `python scripts/index_satellite_tiles.py`
+  - Future: `python scripts/seed_dev_data.py`, etc.
+- Prefer pure Python scripts over shell where possible (for cross-platform support).
+- Keep scripts small and focused; if logic grows large, move it into services/clients and call it from the script.
+
+---

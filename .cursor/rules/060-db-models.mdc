@@ -1,0 +1,171 @@
+---
+description: Rules for SQLAlchemy models and database layer (schema, relationships, and persistence).
+globs:
+  - "app/models/**/*"
+  - "app/db/**/*"
+alwaysApply: false
+---
+
+# DB & Models Rules
+
+These rules apply to the database layer: `app/models/` and `app/db/`.
+
+## 1. Responsibilities of the DB layer
+
+- Define **persistent data structures** using SQLAlchemy (tables, columns, relationships).
+- Provide database connectivity and sessions via `app/db/session.py`.
+- Handle schema creation in `app/db/init_db.py`.
+
+The DB layer **must not**:
+
+- Contain business logic (geolocalization, ranking, embedding).
+- Reach out to external services (Qdrant, Sentinel Hub, APIs).
+- Implement HTTP or FastAPI specifics.
+
+---
+
+## 2. Core tables
+
+The following tables must exist and stay aligned with `SPEC.md`:
+
+### `users`
+
+- `id: str` (PK, UUID string)
+- `email: str` (unique, indexed)
+- `name: str`
+- `created_at: datetime` (timezone-aware)
+
+### `uploads`
+
+- `id: str` (PK, UUID string)
+- `user_id: str | None` (FK → `users.id`, `ondelete=SET NULL`)
+- `image_url: str` (storage URL of uploaded image)
+- `region_hint: str` (e.g. `"KH"`, `"TH"`, `"AUTO"`)
+- `status: str` (e.g. `"DONE"`, `"FAILED"`, `"PROCESSING"`)
+- `created_at: datetime` (timezone-aware)
+- Relationship:
+  - `prediction: Prediction | None` (1:1)
+
+### `predictions`
+
+- `id: str` (PK, UUID string; can match `request_id`)
+- `upload_id: str` (FK → `uploads.id`, `ondelete=CASCADE`)
+- `latitude: float`
+- `longitude: float`
+- `confidence: float`
+- `estimated_error_m: float`
+- `tile_id: str`
+- `sat_captured_at: datetime`
+- `model_name: str`
+- `created_at: datetime`
+- Relationship:
+  - `upload: Upload`
+
+### `sat_scenes`
+
+- `id: str` (PK)
+- `provider: str` (e.g. `"sentinel2"`)
+- `captured_at: datetime`
+- `region: str` (e.g. `"KH"`, `"TH"`)
+- `cloud_coverage: float`
+- `indexed: bool`
+
+Any schema change to these tables must be reflected in:
+
+- `SPEC.md` (Data Models section),
+- `app/models/*.py`,
+- DB init / migration scripts,
+- And tests if relevant.
+
+---
+
+## 3. SQLAlchemy conventions
+
+- Use SQLAlchemy 2.x style with `DeclarativeBase` in `app/models/base.py`.
+- Common base must:
+  - Provide `id: Mapped[str] = mapped_column(primary_key=True)` unless a table needs a different key.
+  - Use a shared `MetaData` with naming convention.
+- All columns should be typed (e.g., `Mapped[str]`, `Mapped[float]`, `Mapped[datetime]`).
+
+Relationships:
+
+- Define `relationship()` on both sides where needed (e.g. `Upload.prediction` / `Prediction.upload`).
+- Use explicit `back_populates` for clarity.
+
+---
+
+## 4. DB session and engine
+
+- `app/db/session.py` must:
+  - Create an async engine using `Settings.database_url`.
+  - Define `async_session_factory` with `AsyncSession`, `expire_on_commit=False`.
+- All DB access in services should use an injected `AsyncSession` from this factory.
+
+Do **not**:
+
+- Create new engines or sessionmakers in random modules.
+- Use synchronous sessions for new code.
+
+---
+
+## 5. Schema initialization
+
+- `app/db/init_db.py`:
+  - Should create tables via `Base.metadata.create_all` against the configured engine.
+  - Is intended for development / initial bootstrap.
+- If/when migrations (Alembic) are added:
+  - Keep `init_db` minimal and/or delegate to migration tooling.
+  - Update `README.md` to mention migration commands.
+
+Dropping/truncating tables should never happen implicitly in init scripts.
+
+---
+
+## 6. Keeping DB in sync with the rest of the system
+
+When you:
+
+- Add fields to models,
+- Add new tables,
+- Change relationships,
+
+you must:
+
+1. Update model definitions in `app/models/`.
+2. Update `SPEC.md` (Data Models section).
+3. Update `README.md` if it affects setup or important concepts.
+4. Update any factories / fixtures / tests that rely on the old shape.
+
+Backward-incompatible changes should be intentional and well-documented.
+
+---
+
+## 7. Logic boundaries
+
+Allowed in models:
+
+- Simple `to_dict()` helpers.
+- Column-level defaults (e.g. `default=datetime.utcnow`).
+- Basic validation that is local to persistence (e.g. enum columns).
+
+Not allowed in models:
+
+- Calls into services, clients, or external APIs.
+- Complex business logic (geoloc, embedding, ingestion flows).
+- HTTP-related behavior.
+
+If you find yourself adding such logic, move it to a service and keep models as pure persistence structures.
+
+---
+
+## 8. Testing DB-related code
+
+- DB-specific tests should:
+  - Use a test database or in-memory DB.
+  - Use the same models and session factory.
+- Avoid tests that depend on production credentials or real databases.
+- Prefer fixtures that:
+  - Create and tear down test tables.
+  - Provide a clean `AsyncSession` per test or test class.
+
+Keep DB tests fast and isolated from external services.
